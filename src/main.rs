@@ -98,20 +98,18 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         "stop" => {
-            for tool in ["pppoe-stop"] {
-                let path = ["/usr/sbin", "/sbin"]
-                    .iter()
-                    .map(|d| format!("{d}/{tool}"))
-                    .find(|p| std::path::Path::new(p).exists());
-                if let Some(p) = path {
-                    return match Command::new(p).status() {
-                        Ok(s) => ExitCode::from(if s.success() { 0 } else { 1 }),
-                        Err(e) => {
-                            eprintln!("pppoe: {e}");
-                            ExitCode::FAILURE
-                        }
-                    };
-                }
+            let path = ["/usr/sbin", "/sbin"]
+                .iter()
+                .map(|d| format!("{d}/pppoe-stop"))
+                .find(|p| std::path::Path::new(p).exists());
+            if let Some(p) = path {
+                return match Command::new(p).status() {
+                    Ok(s) => ExitCode::from(if s.success() { 0 } else { 1 }),
+                    Err(e) => {
+                        eprintln!("pppoe: {e}");
+                        ExitCode::FAILURE
+                    }
+                };
             }
             eprintln!("pppoe: pppoe-stop not installed");
             ExitCode::FAILURE
