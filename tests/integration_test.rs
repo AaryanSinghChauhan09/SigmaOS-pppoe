@@ -1,10 +1,7 @@
-// Integration test for SigmaOS-pppoe
-// Verifies the crate builds and links as a dependency.
-#![allow(unused_imports)]
-
-use pppoe as _;
+use sigmaos_pppoe::*;
 
 #[test]
 fn crate_links_and_runs() {
-    assert_eq!(2 + 2, 4);
+    let pkt = [0x11, 0x09, 0, 0, 0, 0];
+    assert!(parse_header(&pkt).is_some());
 }

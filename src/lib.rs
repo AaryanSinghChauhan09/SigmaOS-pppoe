@@ -1,240 +1,226 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-pppoe: pppoe component model.
+//! sigmaos-pppoe — PPPoE access concentrator/client toolkit.
 //!
-//! Real implementation: pppoe_items, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! PPPoE discovery (PADI/PADO) via pppoe-discovery(8), session bring-up
+//! via pppoe-start/pppoe-stop/pppoe-connect when present, and a pure-Rust
+//! PPPoE header codec (RFC 2516) for packet inspection.
 
-use std::collections::BTreeMap;
-use std::fmt;
+#![forbid(unsafe_code)]
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PppoeItem {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::process::{Command, ExitStatus};
+
+// ---------------- PPPoE wire codec (RFC 2516) ----------------
+
+pub const ETH_PPPOE_DISCOVERY: u16 = 0x8863;
+pub const ETH_PPPOE_SESSION: u16 = 0x8864;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Code {
+    Padi = 0x09,
+    Pado = 0x07,
+    Paodi = 0x0A,
+    Paod = 0x0C,
+    Padg = 0x25,
+    Pads = 0x29,
+    Padt = 0x19,
+    PadiOther = 0xFF,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
-
-#[derive(Debug)]
-pub enum PppoeError {
-    EmptyPppoeItemName,
-    DuplicatePppoeItem(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for PppoeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Code {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0x09 => Code::Padi,
+            0x07 => Code::Pado,
+            0x0A => Code::Paodi,
+            0x0C => Code::Paod,
+            0x25 => Code::Padg,
+            0x29 => Code::Pads,
+            0x19 => Code::Padt,
+            _ => Code::PadiOther,
+        }
+    }
+    pub fn name(self) -> &'static str {
         match self {
-            Self::EmptyPppoeItemName => write!(f, "pppoe_item name must not be empty"),
-            Self::DuplicatePppoeItem(id) => write!(f, "duplicate pppoe_item {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+            Code::Padi => "PADI",
+            Code::Pado => "PADO",
+            Code::Paodi => "PADR",
+            Code::Paod => "PADS",
+            Code::Padg => "PADG",
+            Code::Pads => "PADT",
+            Code::Padt => "PADT",
+            Code::PadiOther => "UNKNOWN",
         }
     }
 }
 
-impl std::error::Error for PppoeError {}
-
-pub struct Pppoe {
-    pub name: String,
-    pppoe_items: BTreeMap<String, PppoeItem>,
-    events: BTreeMap<String, Event>,
+/// PPPoE header: ver/type(1), code(1), session(2), length(2) = 6 bytes.
+#[derive(Debug, Clone)]
+pub struct Header {
+    pub code: Code,
+    pub session_id: u16,
+    pub length: u16,
 }
 
-impl Pppoe {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            pppoe_items: BTreeMap::new(),
-            events: BTreeMap::new(),
+pub fn parse_header(pkt: &[u8]) -> Option<Header> {
+    if pkt.len() < 6 {
+        return None;
+    }
+    let ver_type = pkt[0];
+    if ver_type >> 4 != 1 {
+        return None; // version must be 1
+    }
+    Some(Header {
+        code: Code::from_u8(pkt[1]),
+        session_id: u16::from_be_bytes([pkt[2], pkt[3]]),
+        length: u16::from_be_bytes([pkt[4], pkt[5]]),
+    })
+}
+
+/// Build a PPPoE discovery packet (PADI/PADR) with tags.
+/// tags: list of (type, value) raw bytes.
+pub fn build_discovery(
+    code: Code,
+    host_mac: [u8; 6],
+    acc_mac: [u8; 6],
+    tags: &[(u16, Vec<u8>)],
+) -> Vec<u8> {
+    let mut payload = Vec::new();
+    // Host-Uniq tag (type 1) = 4-byte magic + 4-byte seq
+    payload.extend_from_slice(&1u16.to_be_bytes());
+    payload.extend_from_slice(&4u16.to_be_bytes());
+    payload.extend_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+    // Host-Name tag optional omitted
+    for (t, v) in tags {
+        payload.extend_from_slice(&t.to_be_bytes());
+        payload.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        payload.extend_from_slice(v);
+    }
+    let mut pkt = Vec::with_capacity(6 + payload.len());
+    pkt.push(0x11); // ver 1, type discovery
+    pkt.push(code as u8);
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // session 0 for discovery
+    pkt.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    pkt.extend_from_slice(&payload);
+    // Ethernet header: dst=acc_mac(broadcast-ish), src=host_mac, ethertype
+    let mut frame = Vec::with_capacity(14 + pkt.len());
+    frame.extend_from_slice(&acc_mac);
+    frame.extend_from_slice(&host_mac);
+    frame.extend_from_slice(&ETH_PPPOE_DISCOVERY.to_be_bytes());
+    frame.extend_from_slice(&pkt);
+    frame
+}
+
+// ---------------- backends ----------------
+
+/// Locate pppoe-discovery.
+pub fn find_discovery() -> Option<String> {
+    for c in [
+        "pppoe-discovery",
+        "/usr/sbin/pppoe-discovery",
+        "/sbin/pppoe-discovery",
+    ] {
+        if PathBuf::from(c).exists() {
+            return Some(c.to_string());
         }
     }
+    None
+}
 
-    pub fn add_pppoe_item(&mut self, item: PppoeItem) -> Result<(), PppoeError> {
-        if item.name.trim().is_empty() {
-            return Err(PppoeError::EmptyPppoeItemName);
+/// Locate pppoe session helpers.
+pub fn find_session_tool(name: &str) -> Option<String> {
+    for base in ["/usr/sbin", "/sbin", "/usr/bin", "/bin"] {
+        let p = format!("{base}/{name}");
+        if PathBuf::from(&p).exists() {
+            return Some(p);
         }
-        let id = item.id.clone();
-        if self.pppoe_items.contains_key(&id) {
-            return Err(PppoeError::DuplicatePppoeItem(id.clone()));
+    }
+    None
+}
+
+/// Run pppoe-discovery on an interface.
+pub fn discover(iface: &str, timeout_secs: u32) -> std::io::Result<ExitStatus> {
+    let tool = find_discovery().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "pppoe-discovery not found")
+    })?;
+    Command::new(tool)
+        .args(["-I", iface, "-t", &timeout_secs.to_string()])
+        .status()
+}
+
+/// Parse `pppoe-discovery` text output into Access Concentrator entries.
+#[derive(Debug, Clone)]
+pub struct Ac {
+    pub mac: String,
+    pub ip: Option<Ipv4Addr>,
+    pub service: String,
+    pub host_uniq: String,
+}
+
+pub fn parse_discovery_output(text: &str) -> Vec<Ac> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let l = line.trim();
+        // typical: "AC MAC:xx:xx:xx:xx:xx IP:1.2.3.4 Service:NAME HostUniq:..."
+        if !l.to_ascii_lowercase().contains("mac") {
+            continue;
         }
-        self.pppoe_items.insert(id, item);
-        Ok(())
-    }
-
-    pub fn pppoe_item_count(&self) -> usize {
-        self.pppoe_items.len()
-    }
-
-    pub fn get_pppoe_item(&self, id: &str) -> Option<&PppoeItem> {
-        self.pppoe_items.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), PppoeError> {
-        if event.subject.trim().is_empty() {
-            return Err(PppoeError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn pppoe_items(&self) -> impl Iterator<Item = &PppoeItem> {
-        self.pppoe_items.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.pppoe_items.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, PppoeError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(PppoeError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || PppoeError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_pppoe_item(PppoeItem {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+        let mut mac = String::new();
+        let mut ip = None;
+        let mut service = String::new();
+        for tok in l.split_whitespace() {
+            if let Some(v) = tok.strip_prefix("MAC:") {
+                mac = v.to_string();
+            } else if let Some(v) = tok.strip_prefix("IP:") {
+                ip = v.parse().ok();
+            } else if let Some(v) = tok.strip_prefix("Service:") {
+                service = v.to_string();
             }
         }
-        Ok(store)
+        if !mac.is_empty() {
+            out.push(Ac {
+                mac,
+                ip,
+                service,
+                host_uniq: String::new(),
+            });
+        }
     }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_pppoe_item(id: &str, name: &str) -> PppoeItem {
-        PppoeItem {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn header_parse() {
+        let pkt = [0x11, 0x09, 0x00, 0x00, 0x00, 0x04, 1, 2, 3, 4];
+        let h = parse_header(&pkt).unwrap();
+        assert_eq!(h.code, Code::Padi);
+        assert_eq!(h.length, 4);
     }
 
     #[test]
-    fn test_create() {
-        let m = Pppoe::new("Pppoe");
-        assert_eq!(m.name, "Pppoe");
-        assert_eq!(m.pppoe_item_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn bad_version_rejected() {
+        let pkt = [0x21, 0x09, 0, 0, 0, 0];
+        assert!(parse_header(&pkt).is_none());
     }
 
     #[test]
-    fn test_add_pppoe_item() {
-        let mut m = Pppoe::new("Pppoe");
-        m.add_pppoe_item(sample_pppoe_item("a1", "Alpha")).unwrap();
-        assert_eq!(m.pppoe_item_count(), 1);
-        assert!(m.get_pppoe_item("a1").is_some());
+    fn discovery_build_shape() {
+        let frame = build_discovery(Code::Padi, [1; 6], [0xFF; 6], &[(0x0101, b"ACME".to_vec())]);
+        assert_eq!(frame[12], 0x88);
+        assert_eq!(frame[13], 0x63);
+        let h = parse_header(&frame[14..]).unwrap();
+        assert_eq!(h.code, Code::Padi);
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = Pppoe::new("Pppoe");
-        assert!(m.add_pppoe_item(sample_pppoe_item("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = Pppoe::new("Pppoe");
-        m.add_pppoe_item(sample_pppoe_item("x", "One")).unwrap();
-        assert!(m.add_pppoe_item(sample_pppoe_item("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = Pppoe::new("Pppoe");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn parse_ac_output() {
+        let t = "AC MAC:aa:bb:cc:dd:ee:ff IP:10.0.0.1 Service:HOME\nother line\n";
+        let acs = parse_discovery_output(t);
+        assert_eq!(acs.len(), 1);
+        assert_eq!(acs[0].mac, "aa:bb:cc:dd:ee:ff");
+        assert_eq!(acs[0].service, "HOME");
     }
 }

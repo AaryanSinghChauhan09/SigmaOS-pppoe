@@ -6,5 +6,5 @@ license = "GPL-3.0-or-later"
 description = "SigmaOS pppoe component - networking"
 
 [lib]
-name = "pppoe"
+name = "sigmaos_pppoe"
 path = "src/lib.rs"
