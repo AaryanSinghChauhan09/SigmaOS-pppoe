@@ -3,9 +3,16 @@
 use std::env;
 use std::process::{Command, ExitCode, Stdio};
 
+const USAGE: &str = "usage: pppoe discover IFACE [TIMEOUT]   PPPoE access concentrator scan\n       pppoe which                    backend paths\n       pppoe start IFACE USER PASS     pppoe-connect session (if installed)";
+
 fn usage() -> ! {
-    eprintln!("usage: pppoe discover IFACE [TIMEOUT]   PPPoE access concentrator scan\n       pppoe which                    backend paths\n       pppoe start IFACE USER PASS     pppoe-connect session (if installed)");
+    eprintln!("{USAGE}");
     std::process::exit(2);
+}
+
+fn help() -> ! {
+    println!("{USAGE}");
+    std::process::exit(0);
 }
 
 fn main() -> ExitCode {
@@ -114,7 +121,7 @@ fn main() -> ExitCode {
             eprintln!("pppoe: pppoe-stop not installed");
             ExitCode::FAILURE
         }
-        "-h" | "--help" | "help" => usage(),
+        "-h" | "--help" | "help" => help(),
         other => {
             eprintln!("pppoe: unknown command '{other}'");
             usage();
