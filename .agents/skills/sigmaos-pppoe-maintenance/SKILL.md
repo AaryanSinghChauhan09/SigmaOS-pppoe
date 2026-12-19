@@ -1,6 +1,6 @@
 ---
 name: sigmaos-pppoe-maintenance
-description: Maintain SigmaOS-pppoe (system): PPPoE
+description: "Maintain SigmaOS-pppoe (system): PPPoE"
 ---
 
 # SigmaOS-pppoe Maintenance & Parity Skill
