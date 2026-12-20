@@ -62,3 +62,16 @@ Architectural and reliability patterns inspired by mature open-source components
 1. Harden protocol state machines with strict framing bounds, backpressure, and privilege-separated packet parsing (WireGuard/OpenSSH pattern).
 2. Add fuzzing/property-based tests for malformed wire frames, partial reads, and TLS/key-rotation edge cases.
 3. Integrate telemetry hooks and automated nftables/firewall policy verification.
+
+## Debian-Edition Readiness
+
+SigmaOS ships two base tracks (Arch pacman / Debian trixie apt). Debian-track obligations for this component:
+
+- [ ] `.deb` packaging: lintian-clean build (component `build-deb.sh` or the
+      `SigmaOS-pkgs-deb` `trixie-sigmaos` overlay) with a
+      `dpkg-parsechangelog`-valid `debian/changelog`.
+- [ ] Debian-track semantics: match the reference tool's Debian behavior
+      (config paths, exit codes, systemd units). If consumed by the live
+      image, add it via `iso/debian-live` package lists or `includes.chroot`
+      and verify through the `debian-installer-e2e` / `debian-live-build`
+      gates rather than the Arch ISO path.
