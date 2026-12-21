@@ -4,7 +4,7 @@ PPPoE
 
 ## Overview
 
-`SigmaOS-pppoe` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-pppoe` — PPPoE toolkit: RFC 2516 header/tag codec, access-concentrator discovery, session start/stop. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
