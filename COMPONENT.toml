@@ -3,7 +3,7 @@ name = "SigmaOS-pppoe"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "PPPoE"
+description = "PPPoE toolkit: RFC 2516 header/tag codec, access-concentrator discovery, session start/stop"
 upstream = []
 
 [contract]
