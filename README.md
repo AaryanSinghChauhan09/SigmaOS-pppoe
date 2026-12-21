@@ -1,6 +1,6 @@
 # SigmaOS-pppoe
 
-- **Description:** PPPoE
+- **Description:** PPPoE toolkit: RFC 2516 header/tag codec, access-concentrator discovery, session start/stop
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~356 non-empty LOC
 - **Tests:** `tests/` present
