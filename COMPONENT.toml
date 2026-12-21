@@ -7,7 +7,7 @@ description = "PPPoE toolkit: RFC 2516 header/tag codec, access-concentrator dis
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-pppoe"]
 depends_on = []
 
 [maturity]
