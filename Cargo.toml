@@ -3,7 +3,7 @@ name = "SigmaOS-pppoe"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS pppoe component - networking"
+description = "PPPoE toolkit: RFC 2516 header/tag codec, access-concentrator discovery, session start/stop"
 
 [lib]
 name = "sigmaos_pppoe"
