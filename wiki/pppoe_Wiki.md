@@ -4,7 +4,7 @@ PPPoE
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-pppoe`
 - **Maturity:** Implemented
 - **Language:** rust
 
