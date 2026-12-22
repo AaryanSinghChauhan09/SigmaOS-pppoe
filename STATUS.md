@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** PPPoE
+- **Description:** PPPoE toolkit: RFC 2516 header/tag codec, access-concentrator discovery, session start/stop
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-pppoe` · Version `0.1.0` · Kind `networking` · Category `Networking`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No
